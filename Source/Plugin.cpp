@@ -330,12 +330,22 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer {
     setLookAndFeel(&skin); addChildComponent(panel); addAndMakeVisible(face); addAndMakeVisible(view);
     view.onClick = [this] { const bool full = !panel.isVisible(); panel.setVisible(full); face.setVisible(!full);
                             view.setButtonText(full ? "Main view" : "16 oscillators"); };
-    setResizable(true, true); setResizeLimits(960, 540, 2400, 1350); getConstrainer()->setFixedAspectRatio(16.0 / 9.0);
-    setSize(1280, 720); startTimerHz(30);
+    setResizable(true, true); setResizeLimits(480, 270, 3200, 1800); getConstrainer()->setFixedAspectRatio(16.0 / 9.0);
+    for (int pct = 30; pct <= 200; pct += 10) zoom.addItem(juce::String(pct) + "%", pct);
+    addAndMakeVisible(zoom);
+    zoom.onChange = [this] {
+      const int pct = zoom.getSelectedId(); if (pct == 0) return;
+      setSize(16 * pct, 9 * pct);   // 100% = 1600 x 900
+    };
+    setSize(800, 450);   // always opens at 50%
+    startTimerHz(30);
   }
   ~Editor() override { setLookAndFeel(nullptr); }
   void resized() override {
-    const float s = getWidth() / 1600.0f; panel.setTransform(juce::AffineTransform::scale(s));
+    const float s = getWidth() / 1600.0f;
+    zoom.setBounds(4, 4, juce::jmax(100, juce::roundToInt(150 * s)), juce::jmax(20, juce::roundToInt(28 * s)));
+    zoom.setText("Size " + juce::String(juce::roundToInt(getWidth() / 16.0f)) + "%", juce::dontSendNotification);
+    panel.setTransform(juce::AffineTransform::scale(s));
     face.setTransform(juce::AffineTransform::scale(s * 1600 / 1774).translated(0, 50 * s));
     view.setBounds(juce::Rectangle<float>(1320 * s, 12 * s, 140 * s, 30 * s).toNearestInt());
   }
@@ -344,7 +354,7 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer {
     if (panel.anim.getToggleState()) skin.time += 1.0f / 30;
     if (face.isVisible()) face.repaint(); else panel.repaint();
   }
-  Processor& p; SignatureSkin skin; Panel panel; Face face; juce::TextButton view { "16 oscillators" };
+  Processor& p; SignatureSkin skin; Panel panel; Face face; juce::TextButton view { "16 oscillators" }; juce::ComboBox zoom;
 };
 juce::AudioProcessorEditor* Processor::createEditor() { return new Editor(*this); }
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new Processor(); }
