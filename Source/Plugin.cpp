@@ -150,6 +150,24 @@ struct Processor : juce::AudioProcessor {
   void set(const juce::String& id, float v) {
     auto* q = state.getParameter(id); q->beginChangeGesture(); q->setValueNotifyingHost(q->convertTo0to1(v)); q->endChangeGesture();
   }
+  // variations of the current sound only: always starts again from the same base, so it never drifts away
+  void vary() {
+    if (preset != baseFor) { base.reset(); getStateInformation(base); baseFor = preset; }
+    else setStateInformation(base.getData(), (int) base.getSize());
+    auto& r = juce::Random::getSystemRandom();
+    auto v = [&r](float a, float b) { return a + r.nextFloat() * (b - a); };
+    auto mul = [this, &v](const juce::String& id, float a, float b) { set(id, state.getRawParameterValue(id)->load() * v(a, b)); };
+    for (int i = 0; i < numOsc; ++i) if (state.getRawParameterValue(oid(i,"on"))->load() > 0.5f) {
+      set(oid(i,"fine"), state.getRawParameterValue(oid(i,"fine"))->load() + v(-7, 7));
+      set(oid(i,"pw"), v(0.2f, 0.8f)); mul(oid(i,"level"), 0.75f, 1.2f); mul(oid(i,"pan"), 0.6f, 1.4f);
+    }
+    mul("cut", 0.5f, 2); mul("res", 0.7f, 1.6f); mul("fenv", 0.6f, 1.5f); mul("drive", 0.8f, 1.3f);
+    mul("aa", 0.6f, 1.6f); mul("ad", 0.6f, 1.6f); mul("ar", 0.6f, 1.6f);
+    set("udet", v(0.1f, 0.45f)); set("uspread", v(0.3f, 0.9f)); set("wtpos", v(0, 1));
+    set("fm", state.getRawParameterValue("fm")->load() + v(-0.08f, 0.12f));
+    set("dmix", v(0, 0.3f)); set("rmix", v(0.05f, 0.4f)); set("cmix", v(0, 0.45f));
+  }
+  juce::MemoryBlock base; int baseFor = -2;
   void randomise() {
     auto& r = juce::Random::getSystemRandom();
     auto rnd = [&r](float a, float b) { return a + r.nextFloat() * (b - a); };
@@ -278,7 +296,7 @@ struct Panel : juce::Component {
       chooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
         [this](const juce::FileChooser& c) { p.scan(c.getResult()); p.step(1); repaint(); }); });
     button(prev, "<", 520, 40, [this] { p.step(-1); }); button(next, ">", 1010, 40, [this] { p.step(1); });
-    button(random, "Random sound", 1070, 140, [this] { p.randomise(); });
+    button(random, "Randomize", 1070, 140, [this] { p.vary(); });
     button(deeper, "Deep", 1230, 80, [this] { deep.setVisible(!deep.isVisible()); });
     deep.setBounds(420, 180, 760, 160); addChildComponent(deep);
     setSize(1600, 900);

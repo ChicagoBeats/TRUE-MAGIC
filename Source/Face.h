@@ -7,13 +7,21 @@ inline int idOf(int c, int row) {
   return c * 20;
 }
 // Stays open while you audition: categories on the left, presets on the right, wheel or arrow keys to move
-struct Browser : juce::Component {
+struct Browser : juce::Component, juce::Timer {
+  static constexpr int idleMs = 10000;
+  juce::uint32 used = 0;
+  void touch() { used = juce::Time::getMillisecondCounter(); }
+  void timerCallback() override {
+    if (!isVisible()) return;
+    if (isMouseOverOrDragging(true)) touch();
+    else if (juce::Time::getMillisecondCounter() - used > idleMs) setVisible(false);
+  }
   struct Model : juce::ListBoxModel {
     std::function<int()> count; std::function<juce::String(int)> text; std::function<void(int)> chosen;
     int getNumRows() override { return count(); }
     void paintListBoxItem(int row, juce::Graphics& g, int w, int h, bool selected) override {
       if (selected) g.fillAll(juce::Colour(0xff9c0f1a));
-      g.setColour(juce::Colours::white); g.setFont(19.0f); g.drawText(text(row), 14, 0, w - 18, h, juce::Justification::centredLeft);
+      g.setColour(juce::Colours::white); g.setFont(25.0f); g.drawText(text(row), 14, 0, w - 18, h, juce::Justification::centredLeft);
     }
     void selectedRowsChanged(int row) override { if (row >= 0) chosen(row); }
   };
@@ -35,18 +43,20 @@ struct Browser : juce::Component {
     cm.count = [] { return 32; }; cm.text = [](int r) { return juce::String(recipes[r].cat); };
     cm.chosen = [this](int c) { if (c != cat) { cat = c; list.deselectAllRows(); list.updateContent(); list.scrollToEnsureRowIsOnscreen(0); list.repaint(); } };
     pm.count = [this] { return rowsIn(cat); }; pm.text = [this](int r) { return presetName(idOf(cat, r)); };
-    pm.chosen = [this](int r) { if (onPick) onPick(idOf(cat, r)); };
-    for (auto* l : { &cats, &list }) { l->setRowHeight(30); l->setColour(juce::ListBox::backgroundColourId, juce::Colour(0xff100406)); addAndMakeVisible(*l); }
+    pm.chosen = [this](int r) { touch(); if (onPick) onPick(idOf(cat, r)); };
+    startTimer(500);
+    for (auto* l : { &cats, &list }) { l->setRowHeight(34); l->setColour(juce::ListBox::backgroundColourId, juce::Colour(0xff100406)); addAndMakeVisible(*l); }
     cats.setModel(&cm); list.setModel(&pm);
     close.onClick = [this] { setVisible(false); }; addAndMakeVisible(close);
   }
   void show(int preset) {
+    touch();
     if (preset >= 0) { cat = recipeOf(preset); list.updateContent(); list.repaint(); }
     cats.selectRow(cat);
     if (preset >= 0) list.selectRow(variantOf(preset));
   }
   void resized() override {
-    cats.setBounds(8, 40, 260, getHeight() - 48); list.setBounds(276, 40, getWidth() - 284, getHeight() - 48);
+    cats.setBounds(8, 40, 240, getHeight() - 48); list.setBounds(256, 40, getWidth() - 264, getHeight() - 48);
     close.setBounds(getWidth() - 90, 7, 80, 28);
   }
   void paint(juce::Graphics& g) override {
@@ -60,9 +70,74 @@ struct Browser : juce::Component {
   juce::ListBox cats { "Categories" }, list { "Presets" }; juce::TextButton close { "Close" };
 };
 
+// Lazy randomizer: click a section to randomise it, right-click to lock it, Full Mix skips locked ones
+struct Lazy : juce::Component {
+  struct Section : juce::TextButton {
+    bool locked = false; juce::String title;
+    void mouseDown(const juce::MouseEvent& e) override {
+      if (!e.mods.isPopupMenu()) { juce::TextButton::mouseDown(e); return; }
+      locked = !locked; setButtonText(locked ? title + " (locked)" : title);
+      setColour(buttonColourId, juce::Colour(locked ? 0xff55565c : 0xff5a0d14)); repaint();
+    }
+  };
+  Lazy(Processor& pr) : p(pr) {
+    const char* names[] {"Oscillators","Filter","Envelopes","LFO","Effects","Wavetable","Unison","FULL MIX"};
+    for (int i = 0; i < 8; ++i) {
+      auto& b = sec[i]; b.title = names[i]; b.setButtonText(names[i]); b.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff5a0d14));
+      b.setBounds(2 + (i % 2) * 180, 2 + (i / 2) * 32, 176, 30); addAndMakeVisible(b);
+      b.onClick = [this, i] { run(i); };
+    }
+    amount.setSliderStyle(juce::Slider::LinearHorizontal); amount.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    amount.setRange(0.05, 1); amount.setValue(0.5); amount.setBounds(90, 134, 266, 28); addAndMakeVisible(amount);
+    undo.setBounds(2, 166, 176, 30); redo.setBounds(182, 166, 176, 30); addAndMakeVisible(undo); addAndMakeVisible(redo);
+    undo.onClick = [this] { swap(past, future); }; redo.onClick = [this] { swap(future, past); };
+  }
+  juce::MemoryBlock snapshot() { juce::MemoryBlock m; p.getStateInformation(m); return m; }
+  void swap(std::vector<juce::MemoryBlock>& from, std::vector<juce::MemoryBlock>& to) {
+    if (from.empty()) return;
+    to.push_back(snapshot()); p.setStateInformation(from.back().getData(), (int) from.back().getSize()); from.pop_back();
+    if (done) done();
+  }
+  // moves a control from where it is now by up to the Amount, inside safe limits (0..1 of its travel)
+  void nudge(const juce::String& id, float lo = 0, float hi = 1) {
+    auto* q = p.state.getParameter(id);
+    const float n = q->getValue() + (float) amount.getValue() * (juce::Random::getSystemRandom().nextFloat() - 0.5f) * 0.7f;
+    q->beginChangeGesture(); q->setValueNotifyingHost(juce::jlimit(lo, hi, n)); q->endChangeGesture();
+  }
+  void apply(int i, bool full) {
+    auto& r = juce::Random::getSystemRandom();
+    if (i == 0) for (int o = 0; o < numOsc; ++o) {
+      if (p.val(oid(o,"on").toRawUTF8()) < 0.5f) continue;
+      if (!full && r.nextFloat() < 0.4f * (float) amount.getValue()) p.set(oid(o,"wave"), (float) r.nextInt(4));
+      nudge(oid(o,"fine"), 0.4f, 0.6f); nudge(oid(o,"pw"), 0.15f, 0.85f); nudge(oid(o,"pan"), 0.1f, 0.9f); nudge(oid(o,"level"), 0.3f, 1);
+    }
+    if (i == 1) { nudge("cut", 0.35f, 1); nudge("res", 0, 0.7f); nudge("drive", 0, 0.6f); nudge("fenv"); nudge("ktrk"); }
+    if (i == 2) { for (auto id : {"aa","fa"}) nudge(id, 0, 0.65f); for (auto id : {"ad","fd","ar","fr","fs"}) nudge(id, 0.05f, 0.85f); nudge("as", 0.2f, 1); }
+    if (i == 3) { nudge("lrate"); nudge("lpitch", 0, 0.35f); nudge("lcut", 0, 0.7f); }
+    if (i == 4) { nudge("dtime"); nudge("dfb", 0, 0.7f); nudge("dmix", 0, 0.45f); nudge("rsize"); nudge("rmix", 0, 0.55f);
+                  nudge("cmix", 0, 0.7f); nudge("pmix", 0, 0.5f); nudge("lmix", 0, 0.4f); for (auto id : {"eqlo","eqmid","eqhi"}) nudge(id, 0.3f, 0.7f); }
+    if (i == 5) { if (!full) p.newTable(); nudge("wtpos"); nudge("wtscan"); nudge("wtenv"); }
+    if (i == 6) { nudge("uvoices"); nudge("udet", 0, 0.6f); nudge("uspread"); }
+  }
+  void run(int i) {
+    if (sec[i].locked) return;
+    past.push_back(snapshot()); if (past.size() > 50) past.erase(past.begin());
+    future.clear();
+    if (i < 7) apply(i, false); else for (int k = 0; k < 7; ++k) if (!sec[k].locked) apply(k, true);
+    if (done) done();
+  }
+  void paint(juce::Graphics& g) override {
+    g.fillAll(juce::Colour(0xf2100305)); g.setColour(juce::Colours::white); g.setFont(18.0f);
+    g.drawText("Amount", 4, 134, 86, 28, juce::Justification::centredLeft);
+  }
+  Processor& p; Section sec[8]; juce::Slider amount; juce::TextButton undo { "Undo" }, redo { "Redo" };
+  std::vector<juce::MemoryBlock> past, future; std::function<void()> done;
+};
+
 // The person's mockup as the faceplate, with real controls laid over it (image coordinates, 1774x887)
 struct Face : juce::Component {
-  Face(Processor& pr, Skin& sk) : p(pr), skin(sk), kb(pr.keys, juce::MidiKeyboardComponent::horizontalKeyboard) {
+  Face(Processor& pr, Skin& sk) : p(pr), skin(sk), kb(pr.keys, juce::MidiKeyboardComponent::horizontalKeyboard), lazy(pr) {
+    lazy.setBounds(195, 605, 360, 200); lazy.done = [this] { repaint(); }; addAndMakeVisible(lazy);
     img = juce::ImageCache::getFromMemory(BinaryData::faceplate_png, BinaryData::faceplate_pngSize);
     const int ox[] {72,113,154,196,240,282,355,400,445};
     for (int i = 0; i < 9; ++i) {
@@ -103,35 +178,16 @@ struct Face : juce::Component {
     button(browse, "BROWSE", 758, 451, [this] { openBrowser(); });
     button(write, "SAVE", 758, 533, [this] { file(true); });
     button(open, "LOAD", 758, 492, [this] { file(false); });
-    kb.setKeyWidth(1180.0f / 36); kb.setAvailableRange(36, 96); kb.setLowestVisibleKey(36); kb.setBounds(375, 618, 1180, 184); addAndMakeVisible(kb);
-    button(dice, "RANDOM", 0, 0, [this] { randomSound(); }); dice.setBounds(1600, 742, 160, 50);
-    button(undo, "BACK", 0, 0, [this] {
-      if (history.empty()) return;
-      p.setStateInformation(history.back().getData(), (int) history.back().getSize()); history.pop_back(); showName(); repaint(); });
-    undo.setBounds(1620, 798, 120, 30);
-    browser.onPick = [this](int i) { pick(i); }; browser.setBounds(40, 120, 1694, 490); addChildComponent(browser);
+    kb.setKeyWidth(995.0f / 29); kb.setAvailableRange(36, 96); kb.setLowestVisibleKey(36); kb.setBounds(560, 618, 995, 184); addAndMakeVisible(kb);
+    browser.onPick = [this](int i) { pick(i); }; browser.setBounds(520, 170, 735, 442); addAndMakeVisible(browser); browser.show(p.preset);
     showName();
     setSize(1774, 887);
   }
   void pick(int i) {
-    if (i != p.preset) p.applyPreset(i);
+    if (i != p.preset) { p.applyPreset(i); p.baseFor = -2; }
     dial.setValue(i, juce::dontSendNotification); showName();
     if (browser.isVisible()) browser.show(i);
     repaint();
-  }
-  // start from a random preset so it stays musical, then mutate it
-  void randomSound() {
-    juce::MemoryBlock before; p.getStateInformation(before); history.push_back(before);
-    if (history.size() > 50) history.erase(history.begin());
-    auto& r = juce::Random::getSystemRandom();
-    auto v = [&r](float a, float b) { return a + r.nextFloat() * (b - a); };
-    p.applyPreset(r.nextInt(numPresets));
-    p.set("cut", v(400, 12000)); p.set("res", v(0.6f, 3)); p.set("udet", v(0.1f, 0.5f)); p.set("uspread", v(0.3f, 1));
-    p.set("uvoices", (float) (1 + 2 * r.nextInt(3))); p.set("dmix", v(0, 0.35f)); p.set("rmix", v(0.05f, 0.45f));
-    p.set("cmix", r.nextFloat() < 0.3f ? v(0.2f, 0.6f) : 0); p.set("pmix", r.nextFloat() < 0.15f ? v(0.2f, 0.6f) : 0);
-    if (r.nextFloat() < 0.4f) { p.newTable(); p.set("wtpos", v(0, 1)); p.set("wtscan", v(0, 0.6f)); }
-    if (!p.files.isEmpty() && r.nextFloat() < 0.35f) { p.index = r.nextInt(p.files.size()); p.load(p.files[p.index]); p.set("slev", v(0.4f, 0.9f)); }
-    dial.setValue(p.preset, juce::dontSendNotification); showName(); name.setButtonText("Random: " + name.getButtonText()); repaint();
   }
   void showName() { name.setButtonText(p.preset < 0 ? juce::String("Choose a preset") : presetName(p.preset)); }
   void openBrowser() { browser.setVisible(!browser.isVisible()); if (browser.isVisible()) { browser.show(p.preset); browser.toFront(true); } }
@@ -143,10 +199,12 @@ struct Face : juce::Component {
     else if (row < 0) pick(idOf((c + 31) % 32, rowsIn((c + 31) % 32) - 1));
     else pick(idOf(c, row));
   }
-  void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override {
-    const auto at = e.getEventRelativeTo(this).getPosition();
-    if (juce::Rectangle<int>(704, 180, 370, 225).contains(at) && w.deltaY != 0) step(w.deltaY > 0 ? -1 : 1);
+  // click or scroll the artwork screen to bring the preset menu back
+  void wake(const juce::MouseEvent& e) {
+    if (!browser.isVisible() && juce::Rectangle<int>(704, 172, 370, 235).contains(e.getEventRelativeTo(this).getPosition())) openBrowser();
   }
+  void mouseDown(const juce::MouseEvent& e) override { wake(e); }
+  void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails&) override { wake(e); }
   void file(bool save) {
     chooser = std::make_unique<juce::FileChooser>(save ? "Save preset" : "Load preset", juce::File(), "*.tmpreset");
     int flags = save ? juce::FileBrowserComponent::saveMode : juce::FileBrowserComponent::openMode;
@@ -173,7 +231,7 @@ struct Face : juce::Component {
     g.drawText(p.preset < 0 ? juce::String("Factory") : juce::String(recipes[recipeOf(p.preset)].cat), 722, 374, 334, 28, juce::Justification::centred);
     // sections with no engine behind them yet are dimmed and labelled
     for (auto r : { juce::Rectangle<int>{342,455,48,132}, {445,455,52,132}, 
-                    {758,492,0,0}, {965,450,62,110}, {195,605,172,195}, {1610,605,148,125} }) {
+                    {758,492,0,0}, {965,450,62,110}, {1610,605,148,125} }) {
       if (r.isEmpty()) continue;
       g.setColour(juce::Colour(0xc0000000)); g.fillRect(r);
       g.setColour(juce::Colours::grey); g.drawFittedText("Not yet", r, juce::Justification::centred, 1);
@@ -189,7 +247,7 @@ struct Face : juce::Component {
       g.setColour(i < skin.level * 12 ? juce::Colours::lime : juce::Colour(0xff102010)); g.fillRect(1722, 585 - i * 7, 22, 5);
     }
   }
-  Processor& p; Skin& skin; juce::Image img; juce::MidiKeyboardComponent kb; Browser browser; juce::TextButton name, before, after, dice, undo; std::vector<juce::MemoryBlock> history; juce::Slider dial, bend, modWheel;
+  Processor& p; Skin& skin; juce::Image img; juce::MidiKeyboardComponent kb; Browser browser; juce::TextButton name, before, after; Lazy lazy; juce::Slider dial, bend, modWheel;
   juce::TextButton browse, write, open, newer, back, fwd; std::unique_ptr<juce::FileChooser> chooser;
   juce::OwnedArray<juce::Slider> sliders; juce::OwnedArray<juce::ToggleButton> toggles;
   juce::OwnedArray<APVTS::SliderAttachment> sa; juce::OwnedArray<APVTS::ButtonAttachment> ba;
