@@ -1,3 +1,6 @@
+# TRUE MAGIC 1.3
+New: XY Morph pad (replaces the Performance buttons): set corners A-D from the current sound or RANDOMIZE PAD, then drag. Morph X/Y can be automated.
+
 # TRUE MAGIC 0.6
 16,480 generated presets: 2,000 each of Lead, Pad, Key, Piano, Brass, Flute, Trumpet, Horn; 20 each of 24 more, unison (1-7), pitch and mod wheels.
 Wavetable generator: NEW, < > by table number; Position, Scan (LFO), Morph (filter envelope), Level.
