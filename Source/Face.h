@@ -1,7 +1,8 @@
 #pragma once
 
-inline int rowsIn(int c) { for (int b : bigCats) if (b == c) return 20 + extra; return 20; }
+inline int rowsIn(int c) { if (c >= 32) return 500; for (int b : bigCats) if (b == c) return 20 + extra; return 20; }
 inline int idOf(int c, int row) {
+  if (c >= 32) return emoStart + (c - 32) * 500 + row;
   if (row < 20) return c * 20 + row;
   for (int b = 0; b < 8; ++b) if (bigCats[b] == c) return basePresets + b * extra + row - 20;
   return c * 20;
@@ -31,7 +32,7 @@ struct Browser : juce::Component, juce::Timer {
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& w) override { if (w.deltaY != 0) turn(w.deltaY < 0 ? 1 : -1); }
   };
   void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override {}
-  void go(int d) { cats.selectRow((cat + d + 32) % 32); if (d < 0) list.scrollToEnsureRowIsOnscreen(rowsIn(cat) - 1); }
+  void go(int d) { cats.selectRow((cat + d + numCats) % numCats); if (d < 0) list.scrollToEnsureRowIsOnscreen(rowsIn(cat) - 1); }
   Browser() {
     catWheel.turn = [this](int d) { if (ready()) go(d); }; cats.addMouseListener(&catWheel, true);
     listWheel.turn = [this](int d) {
@@ -40,7 +41,7 @@ struct Browser : juce::Component, juce::Timer {
       if (edge && lastEdge == d && ready()) { go(d); lastEdge = 0; } else lastEdge = edge ? d : 0;
     };
     list.addMouseListener(&listWheel, true);
-    cm.count = [] { return 32; }; cm.text = [](int r) { return juce::String(recipes[r].cat); };
+    cm.count = [] { return numCats; }; cm.text = [](int r) { return juce::String(recipes[r].cat); };
     cm.chosen = [this](int c) { if (c != cat) { cat = c; list.deselectAllRows(); list.updateContent(); list.scrollToEnsureRowIsOnscreen(0); list.repaint(); } };
     pm.count = [this] { return rowsIn(cat); }; pm.text = [this](int r) { return presetName(idOf(cat, r)); };
     pm.chosen = [this](int r) { touch(); if (onPick) onPick(idOf(cat, r)); };
@@ -77,19 +78,19 @@ struct Lazy : juce::Component {
     void mouseDown(const juce::MouseEvent& e) override {
       if (!e.mods.isPopupMenu()) { juce::TextButton::mouseDown(e); return; }
       locked = !locked; setButtonText(locked ? title + " (locked)" : title);
-      setColour(buttonColourId, juce::Colour(locked ? 0xff55565c : 0xff5a0d14)); repaint();
+      setColour(buttonColourId, juce::Colour(locked ? 0xff3a3a3e : 0xff1a0609)); repaint();
     }
   };
   Lazy(Processor& pr) : p(pr) {
     const char* names[] {"Oscillators","Filter","Envelopes","LFO","Effects","Wavetable","Unison","FULL MIX"};
     for (int i = 0; i < 8; ++i) {
-      auto& b = sec[i]; b.title = names[i]; b.setButtonText(names[i]); b.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff5a0d14));
-      b.setBounds(2 + (i % 2) * 180, 2 + (i / 2) * 32, 176, 30); addAndMakeVisible(b);
+      auto& b = sec[i]; b.title = names[i]; b.setButtonText(names[i]); b.setColour(juce::TextButton::buttonColourId, juce::Colour(0xff1a0609));
+      b.setBounds(2 + (i % 2) * 180, 24 + (i / 2) * 28, 176, 26); addAndMakeVisible(b);
       b.onClick = [this, i] { run(i); };
     }
     amount.setSliderStyle(juce::Slider::LinearHorizontal); amount.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
-    amount.setRange(0.05, 1); amount.setValue(0.5); amount.setBounds(90, 134, 266, 28); addAndMakeVisible(amount);
-    undo.setBounds(2, 166, 176, 30); redo.setBounds(182, 166, 176, 30); addAndMakeVisible(undo); addAndMakeVisible(redo);
+    amount.setRange(0.05, 1); amount.setValue(0.5); amount.setBounds(90, 138, 266, 24); addAndMakeVisible(amount);
+    undo.setBounds(2, 168, 176, 28); redo.setBounds(182, 168, 176, 28); addAndMakeVisible(undo); addAndMakeVisible(redo);
     undo.onClick = [this] { swap(past, future); }; redo.onClick = [this] { swap(future, past); };
   }
   juce::MemoryBlock snapshot() { juce::MemoryBlock m; p.getStateInformation(m); return m; }
@@ -127,16 +128,56 @@ struct Lazy : juce::Component {
     if (done) done();
   }
   void paint(juce::Graphics& g) override {
-    g.fillAll(juce::Colour(0xf2100305)); g.setColour(juce::Colours::white); g.setFont(18.0f);
-    g.drawText("Amount", 4, 134, 86, 28, juce::Justification::centredLeft);
+    g.setColour(juce::Colour(0xffe8eaee)); g.setFont(juce::Font(18.0f, juce::Font::bold));
+    g.drawText("RANDOMIZER", 0, 2, getWidth(), 20, juce::Justification::centred);
+    g.setFont(16.0f); g.drawText("Amount", 4, 138, 86, 24, juce::Justification::centredLeft);
   }
   Processor& p; Section sec[8]; juce::Slider amount; juce::TextButton undo { "Undo" }, redo { "Redo" };
   std::vector<juce::MemoryBlock> past, future; std::function<void()> done;
 };
 
+// XY morph pad: sets four corner sounds, then blends between them (and can be automated in the host)
+struct XYPad : juce::Component {
+  XYPad(Processor& pr) : p(pr) {
+    const char* n[] {"A","B","C","D"};
+    for (int i = 0; i < 4; ++i) {
+      corners[i].setButtonText(n[i]); corners[i].setBounds(10 + i * 40, 160, 38, 26); addAndMakeVisible(corners[i]);
+      corners[i].onClick = [this, i] { p.setCorner(i); repaint(); };
+    }
+    rnd.setBounds(10, 192, 160, 28); addAndMakeVisible(rnd); rnd.onClick = [this] { p.randomiseCorners(); repaint(); };
+  }
+  juce::Rectangle<int> pad() const { return { 10, 24, 160, 130 }; }
+  void move(const juce::MouseEvent& e) {
+    p.ensureReady(); const auto r = pad();
+    auto put = [this](const char* id, float v) { auto* q = p.state.getParameter(id); q->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, v)); };
+    put("morphx", (e.x - r.getX()) / (float) r.getWidth()); put("morphy", (e.y - r.getY()) / (float) r.getHeight());
+  }
+  void mouseDown(const juce::MouseEvent& e) override { if (pad().contains(e.getPosition())) { p.state.getParameter("morphx")->beginChangeGesture(); p.state.getParameter("morphy")->beginChangeGesture(); move(e); } }
+  void mouseDrag(const juce::MouseEvent& e) override { if (pad().expanded(40).contains(e.getMouseDownPosition())) move(e); }
+  void mouseUp(const juce::MouseEvent&) override { p.state.getParameter("morphx")->endChangeGesture(); p.state.getParameter("morphy")->endChangeGesture(); }
+  void paint(juce::Graphics& g) override {
+    g.fillAll(juce::Colour(0xff0c0406)); g.setColour(juce::Colours::white); g.setFont(15.0f);
+    g.drawText("XY MORPH", 0, 3, getWidth(), 18, juce::Justification::centred);
+    const juce::Colour c[] { juce::Colour(0xff8a2be2), juce::Colour(0xff10d070), juce::Colour(0xffff2f9f), juce::Colour(0xff20c8ff) };
+    const auto r = pad();
+    for (int y = 0; y < r.getHeight(); y += 5) for (int x = 0; x < r.getWidth(); x += 5) {
+      const float fx = x / (float) r.getWidth(), fy = y / (float) r.getHeight();
+      g.setColour(c[0].interpolatedWith(c[1], fx).interpolatedWith(c[2].interpolatedWith(c[3], fx), fy)); g.fillRect(r.getX() + x, r.getY() + y, 5, 5);
+    }
+    g.setColour(juce::Colours::white); g.setFont(13.0f);
+    g.drawText("A", r.getX() + 3, r.getY() + 2, 14, 14, juce::Justification::left); g.drawText("B", r.getRight() - 17, r.getY() + 2, 14, 14, juce::Justification::right);
+    g.drawText("C", r.getX() + 3, r.getBottom() - 16, 14, 14, juce::Justification::left); g.drawText("D", r.getRight() - 17, r.getBottom() - 16, 14, 14, juce::Justification::right);
+    const float dx = r.getX() + p.val("morphx") * r.getWidth(), dy = r.getY() + p.val("morphy") * r.getHeight();
+    g.setColour(juce::Colours::white.withAlpha(0.85f)); g.fillEllipse(dx - 8, dy - 8, 16, 16); g.setColour(juce::Colours::black); g.drawEllipse(dx - 8, dy - 8, 16, 16, 1.5f);
+    g.setColour(juce::Colour(0xffff1f2d)); g.drawRect(r, 1);
+  }
+  Processor& p; juce::TextButton corners[4]; juce::TextButton rnd { "RANDOMIZE PAD" };
+};
+
 // The person's mockup as the faceplate, with real controls laid over it (image coordinates, 1774x887)
 struct Face : juce::Component {
-  Face(Processor& pr, Skin& sk) : p(pr), skin(sk), kb(pr.keys, juce::MidiKeyboardComponent::horizontalKeyboard), lazy(pr) {
+  Face(Processor& pr, Skin& sk) : p(pr), skin(sk), kb(pr.keys, juce::MidiKeyboardComponent::horizontalKeyboard), lazy(pr), xy(pr) {
+    xy.setBounds(1580, 605, 180, 225); addAndMakeVisible(xy);
     lazy.setBounds(195, 605, 360, 200); lazy.done = [this] { repaint(); }; addAndMakeVisible(lazy);
     img = juce::ImageCache::getFromMemory(BinaryData::faceplate_png, BinaryData::faceplate_pngSize);
     const int ox[] {72,113,154,196,240,282,355,400,445};
@@ -165,6 +206,7 @@ struct Face : juce::Component {
     bend.onDragEnd = [this] { bend.setValue(8192); };
     modWheel.onValueChange = [this] { p.params.modw = (float) modWheel.getValue(); };
     knob("ratio",315,473); knob("fm",417,473); fader("ratio",315,515,72); fader("fm",417,515,72);
+    knob("fmfine",366,473); knob("fmfb",468,473); fader("fmfine",366,515,72); fader("fmfb",468,515,72);
     const char* fx[] {"rmix","dmix","cmix","pmix","lmix"}; const char* q[] {"eqlo","eqmid","eqhi","eqfq"};
     for (int i = 0; i < 5; ++i) { knob(fx[i], 1091 + i * 51, 473); fader(fx[i], 1091 + i * 51, 515, 72); }
     for (int i = 0; i < 4; ++i) { knob(q[i], 1397 + i * 58, 473); fader(q[i], 1397 + i * 58, 515, 72); }
@@ -195,8 +237,8 @@ struct Face : juce::Component {
     if (p.preset < 0) { pick(0); return; }
     const int c = recipeOf(p.preset), n = rowsIn(c);
     const int row = variantOf(p.preset) + d;
-    if (row >= n) pick(idOf((c + 1) % 32, 0));
-    else if (row < 0) pick(idOf((c + 31) % 32, rowsIn((c + 31) % 32) - 1));
+    if (row >= n) pick(idOf((c + 1) % numCats, 0));
+    else if (row < 0) pick(idOf((c + numCats - 1) % numCats, rowsIn((c + numCats - 1) % numCats) - 1));
     else pick(idOf(c, row));
   }
   // click or scroll the artwork screen to bring the preset menu back
@@ -230,8 +272,7 @@ struct Face : juce::Component {
     g.setColour(juce::Colours::white); g.setFont(16.0f);
     g.drawText(p.preset < 0 ? juce::String("Factory") : juce::String(recipes[recipeOf(p.preset)].cat), 722, 374, 334, 28, juce::Justification::centred);
     // sections with no engine behind them yet are dimmed and labelled
-    for (auto r : { juce::Rectangle<int>{342,455,48,132}, {445,455,52,132}, 
-                    {758,492,0,0}, {965,450,62,110}, {1610,605,148,125} }) {
+    for (auto r : { juce::Rectangle<int>{758,492,0,0}, {965,450,62,110} }) {
       if (r.isEmpty()) continue;
       g.setColour(juce::Colour(0xc0000000)); g.fillRect(r);
       g.setColour(juce::Colours::grey); g.drawFittedText("Not yet", r, juce::Justification::centred, 1);
@@ -247,7 +288,7 @@ struct Face : juce::Component {
       g.setColour(i < skin.level * 12 ? juce::Colours::lime : juce::Colour(0xff102010)); g.fillRect(1722, 585 - i * 7, 22, 5);
     }
   }
-  Processor& p; Skin& skin; juce::Image img; juce::MidiKeyboardComponent kb; Browser browser; juce::TextButton name, before, after; Lazy lazy; juce::Slider dial, bend, modWheel;
+  Processor& p; Skin& skin; juce::Image img; juce::MidiKeyboardComponent kb; Browser browser; juce::TextButton name, before, after; Lazy lazy; XYPad xy; juce::Slider dial, bend, modWheel;
   juce::TextButton browse, write, open, newer, back, fwd; std::unique_ptr<juce::FileChooser> chooser;
   juce::OwnedArray<juce::Slider> sliders; juce::OwnedArray<juce::ToggleButton> toggles;
   juce::OwnedArray<APVTS::SliderAttachment> sa; juce::OwnedArray<APVTS::ButtonAttachment> ba;

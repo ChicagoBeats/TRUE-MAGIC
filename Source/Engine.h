@@ -23,7 +23,9 @@ inline const Spec globals[] {
   {"cmix","Chorus",0,1,0,1}, {"pmix","Phaser",0,1,0,1}, {"lmix","Flanger",0,1,0,1},
   {"eqlo","EQ Low",-12,12,0,1}, {"eqmid","EQ Mid",-12,12,0,1}, {"eqhi","EQ High",-12,12,0,1}, {"eqfq","EQ Freq",200,6000,1000,0.4f},
   {"wtpos","Position",0,1,0,1}, {"wtscan","Scan",0,1,0,1}, {"wtenv","Morph",0,1,0,1}, {"wtlev","Level",0,1,1,1},
-  {"uvoices","Voices",1,7,1,1}, {"udet","Detune",0,1,0.25f,1}, {"uspread","Spread",0,1,0.5f,1} };
+  {"uvoices","Voices",1,7,1,1}, {"udet","Detune",0,1,0.25f,1}, {"uspread","Spread",0,1,0.5f,1},
+  {"morphx","Morph X",0,1,0,1}, {"morphy","Morph Y",0,1,0,1},
+  {"fmfine","FM Tune",-12,12,0,1}, {"fmfb","FM Feedback",0,1,0,1} };
 // 8 frames, 5 band-limited copies (64 down to 4 harmonics), built from a seed
 struct Table : juce::ReferenceCountedObject { float d[5][8][2049]; };
 struct TableSlot { juce::SpinLock lock; juce::ReferenceCountedObjectPtr<Table> current; };
@@ -51,7 +53,7 @@ struct Params {
   std::atomic<float>* osc[numOsc][9];  // oct semi fine pan pw phase level on wave
   std::map<juce::String, std::atomic<float>*> g;
   std::atomic<float> *cut, *res, *drive, *fenv, *ktrk, *lrate, *lpitch, *lcut, *ftype, *amp[4], *flt[4], *x[6];
-  Slot slot; TableSlot tslot; std::atomic<float>* wt[4]; std::atomic<float> *uv, *ud, *us, modw { 0 };
+  Slot slot; TableSlot tslot; std::atomic<float>* wt[4]; std::atomic<float> *uv, *ud, *us, *fmt, *fmf, modw { 0 };
   void attach(APVTS& a) {
     auto p = [&a](const juce::String& id) { return a.getRawParameterValue(id); };
     for (int i = 0; i < numOsc; ++i) {
@@ -62,7 +64,7 @@ struct Params {
     lpitch=p("lpitch"); lcut=p("lcut"); ftype=p("ftype");
     const char* xn[] {"slev","stune","sstart","srev","fm","ratio"}; for (int i = 0; i < 6; ++i) x[i] = p(xn[i]);
     const char* tn[] {"wtpos","wtscan","wtenv","wtlev"}; for (int i = 0; i < 4; ++i) wt[i] = p(tn[i]);
-    uv = p("uvoices"); ud = p("udet"); us = p("uspread");
+    uv = p("uvoices"); ud = p("udet"); us = p("uspread"); fmt = p("fmfine"); fmf = p("fmfb");
     const char* an[] {"aa","ad","as","ar"}; const char* fn[] {"fa","fd","fs","fr"};
     for (int i = 0; i < 4; ++i) { amp[i] = p(an[i]); flt[i] = p(fn[i]); }
   }
@@ -114,7 +116,7 @@ public:
         gl[i] = lv * std::sqrt((1 - pan) * 0.5f); gr[i] = lv * std::sqrt((1 + pan) * 0.5f);
         pw[i] = o[4]->load(); w[i] = (int) o[8]->load(); act[count++] = i;
       }
-      const float fm = p.x[4]->load(), minc = p.x[5]->load() * 440.0f * std::pow(2.0f, (note + bend - 69) / 12) / sr;
+      const float fm = p.x[4]->load(), fb = p.fmf->load(), minc = p.x[5]->load() * 440.0f * std::pow(2.0f, (note + bend - 69 + p.fmt->load()) / 12) / sr;
       const double step = smp != nullptr ? smp->rate / sr * std::pow(2.0, (note - 60 + bend + p.x[1]->load()) / 12.0) : 0.0;
       const float slev = p.x[0]->load() * 0.7f; const bool rev = p.x[3]->load() > 0.5f;
       float envNow = 0;
@@ -134,7 +136,7 @@ public:
       }
       for (int s = 0; s < n; ++s) {
         float l = 0, r = 0;
-        const float pm = 0.5f * fm * std::sin(juce::MathConstants<float>::twoPi * mphase);
+        const float sv = std::sin(juce::MathConstants<float>::twoPi * mphase + fb * 2.5f * prevSin); prevSin = sv; const float pm = 0.5f * fm * sv;
         mphase = std::fmod(mphase + minc, 1.0f);
         for (int k = 0; k < count; ++k) {
           const int i = act[k];
@@ -184,5 +186,5 @@ private:
   }
   Params& p; juce::ADSR env, fe; juce::dsp::StateVariableTPTFilter<float> filter; juce::Random rnd;
   float phase[numOsc][7] {}, lfo = 0, bend = 0, vel = 0; int note = 60;
-  float mphase = 0; double pos = 0; juce::ReferenceCountedObjectPtr<Sample> smp; juce::ReferenceCountedObjectPtr<Table> tbl;
+  float mphase = 0, prevSin = 0; double pos = 0; juce::ReferenceCountedObjectPtr<Sample> smp; juce::ReferenceCountedObjectPtr<Table> tbl;
 };

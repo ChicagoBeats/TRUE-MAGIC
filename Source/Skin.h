@@ -9,6 +9,8 @@ struct Skin : juce::LookAndFeel_V4 {
 
 struct SignatureSkin : Skin {
   SignatureSkin() {
+    setColour(juce::TextButton::buttonColourId, juce::Colour(0xff1a0609));
+    setColour(juce::TextButton::textColourOffId, juce::Colours::white); setColour(juce::TextButton::textColourOnId, juce::Colours::white);
     setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xff120506));
     setColour(juce::ComboBox::outlineColourId, accent.darker());
     setColour(juce::PopupMenu::backgroundColourId, juce::Colour(0xff120506));
@@ -52,7 +54,16 @@ struct SignatureSkin : Skin {
     g.setColour(juce::Colours::white);
     g.drawLine({c.getPointOnCircumference(k * 0.35f, a), c.getPointOnCircumference(k - 2, a)}, 2.5f);
   }
-  void drawLinearSlider(juce::Graphics& g, int x, int y, int w, int h, float pos, float, float, juce::Slider::SliderStyle, juce::Slider&) override {
+  void drawLinearSlider(juce::Graphics& g, int x, int y, int w, int h, float pos, float, float, juce::Slider::SliderStyle style, juce::Slider&) override {
+    if (style == juce::Slider::LinearHorizontal) {   // horizontal slider: dark track, red lit section, metal cap
+      const float cy = y + h * 0.5f;
+      g.setColour(juce::Colours::black); g.fillRoundedRectangle((float) x, cy - 3, (float) w, 6, 3);
+      g.setColour(accent); g.fillRoundedRectangle((float) x, cy - 2, pos - x, 4, 2);
+      juce::Rectangle<float> cap(pos - 8, cy - 11, 16, 22);
+      g.setGradientFill({juce::Colour(0xffeef0f3), cap.getX(), 0, juce::Colour(0xff45484e), cap.getRight(), 0, false});
+      g.fillRoundedRectangle(cap, 3); g.setColour(accent); g.fillRect(pos - 1, cap.getY() + 2, 2.0f, 18.0f);
+      return;
+    }
     float cx = x + w * 0.5f;
     g.setColour(juce::Colours::black); g.fillRoundedRectangle(cx - 3, (float) y, 6, (float) h, 3);
     for (float ly = (float) (y + h - 4); ly > y; ly -= 7) {
@@ -62,6 +73,11 @@ struct SignatureSkin : Skin {
     juce::Rectangle<float> cap(cx - 13, pos - 7, 26, 14);
     g.setGradientFill({juce::Colour(0xffeef0f3), 0, cap.getY(), juce::Colour(0xff45484e), 0, cap.getBottom(), false});
     g.fillRoundedRectangle(cap, 3); g.setColour(accent); g.fillRect(cap.getX() + 2, pos - 1, 22.0f, 2.0f);
+  }
+  void drawButtonBackground(juce::Graphics& g, juce::Button&, const juce::Colour& bg, bool over, bool down) override {
+    auto r = g.getClipBounds().toFloat().reduced(1);   // hardware-style key: dark body, red edge that lights up
+    g.setGradientFill({down ? accent.darker(0.4f) : bg.brighter(0.25f), 0, r.getY(), bg.darker(0.5f), 0, r.getBottom(), false});
+    g.fillRoundedRectangle(r, 4); g.setColour(accent.withAlpha(down || over ? 1.0f : 0.65f)); g.drawRoundedRectangle(r, 4, down ? 2.0f : 1.2f);
   }
   void drawToggleButton(juce::Graphics& g, juce::ToggleButton& b, bool, bool down) override {
     auto r = b.getLocalBounds().toFloat().reduced(2).translated(0, down ? 1.5f : 0);
