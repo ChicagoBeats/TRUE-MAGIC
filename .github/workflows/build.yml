@@ -8,6 +8,4 @@ jobs:
       - run: cmake -B build -A x64
       - run: cmake --build build --config Release --parallel
       - uses: actions/upload-artifact@v4
-        with:
-          name: TRUE-MAGIC-windows
-          path: build/TrueMagic_artefacts/Release
+        with: { name: TRUE-MAGIC-windows, path: build/TrueMagic_artefacts/Release }
