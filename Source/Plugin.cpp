@@ -50,9 +50,19 @@ inline juce::String presetName(int i) {
   return s;
 }
 
-struct Processor : juce::AudioProcessor, juce::Timer {
+// Looks for the XY pad corners: each region picks a random style. Ranges are real parameter units.
+struct Theme { const char* n; float cut[2], res[2], fenv[2], aa[2], ad[2], as[2], ar[2], fm[2], wt[2], det[2], rv[2], dl[2], ch[2], ph[2]; };
+inline const Theme themes[] {
+  {"Dreamy R&B Pad",{400,2200},{0.6f,1.6f},{0.3f,1.8f},{0.6f,2.5f},{1,3},{0.6f,0.95f},{1.5f,5},{0,0.12f},{0,1},{0.2f,0.5f},{0.4f,0.8f},{0.1f,0.3f},{0.5f,0.9f},{0,0.2f}},
+  {"Space",{800,5000},{0.8f,2.5f},{0.5f,2.5f},{0.8f,3},{2,4},{0.5f,0.9f},{3,8},{0.1f,0.5f},{0,1},{0.3f,0.7f},{0.7f,1},{0.3f,0.5f},{0.3f,0.7f},{0.2f,0.5f}},
+  {"Lush Strings",{1500,6000},{0.6f,1.4f},{0.2f,1.2f},{0.4f,1.2f},{0.8f,2},{0.7f,1},{1,3},{0,0.08f},{0,0.6f},{0.3f,0.6f},{0.4f,0.7f},{0.05f,0.2f},{0.6f,1},{0,0.15f}},
+  {"Silky Lead",{3000,12000},{0.6f,2},{0.3f,2},{0.005f,0.05f},{0.3f,0.8f},{0.7f,1},{0.2f,0.8f},{0,0.15f},{0,0.5f},{0.15f,0.4f},{0.2f,0.5f},{0.2f,0.4f},{0.2f,0.5f},{0,0.15f}},
+  {"Nord Keys",{2500,9000},{0.6f,1.8f},{1,3.5f},{0.002f,0.01f},{0.6f,1.8f},{0.1f,0.4f},{0.2f,0.7f},{0.1f,0.4f},{0,0.4f},{0.05f,0.25f},{0.15f,0.4f},{0.05f,0.2f},{0.3f,0.7f},{0,0.1f}},
+  {"Lush Pluck",{2000,10000},{0.6f,2},{2,4},{0.001f,0.01f},{0.4f,1.2f},{0,0.2f},{0.4f,1.5f},{0.2f,0.6f},{0,1},{0.1f,0.4f},{0.3f,0.6f},{0.15f,0.4f},{0.3f,0.7f},{0,0.25f}} };
+
+struct Processor : juce::AudioProcessor {
   void applyPreset(int i) {
-    preset = juce::jlimit(0, numPresets - 1, i); morphReady = false;
+    preset = juce::jlimit(0, numPresets - 1, i);
     const auto& k = recipes[recipeOf(preset)]; juce::Random r(preset * 7919 + 17);
     auto v = [&r](float a, float b) { return a + r.nextFloat() * (b - a); };
     for (auto* q : getParameters()) if (auto* x = dynamic_cast<juce::RangedAudioParameter*>(q))
@@ -89,60 +99,66 @@ struct Processor : juce::AudioProcessor, juce::Timer {
     state.state.setProperty("preset", preset, nullptr);
   }
   int preset = -1; std::atomic<int> pitchWheel { -1 };
-  ~Processor() override { stopTimer(); }
-  // XY morph pad: four corner sounds (A top-left, B top-right, C bottom-left, D bottom-right); the pad blends between them.
-  // Morph X and Y are normal host parameters, so they can be automated. Blending runs on the message thread.
-  juce::StringArray morphIds; std::vector<float> corner[4]; bool morphReady = false; float lastX = -1, lastY = -1;
+  // XY morph: four corner sounds. The pad blends from your knob settings towards the blended corners by the Mix amount.
+  // Knobs are never changed; the blend is applied on the way into the sound engine, and only when XY is switched on.
+  juce::StringArray morphIds; std::atomic<float> corner[4][128]; std::atomic<bool> morphReady { false };
+  std::vector<juce::RangedAudioParameter*> pars; std::vector<std::atomic<float>*> raws; std::atomic<float> *rx = nullptr, *ry = nullptr, *rmx = nullptr, *ron = nullptr;
   void initMorph() {
     for (auto id : {"cut","res","drive","fenv","ktrk","lrate","lpitch","lcut","dtime","dfb","dmix","rsize","rdamp","rmix","aa","ad","as","ar",
                     "fa","fd","fs","fr","wtpos","wtscan","wtenv","wtlev","udet","uspread","fm","ratio","cmix","pmix","lmix","eqlo","eqmid","eqhi","eqfq","stune","slev"})
       morphIds.add(id);
     for (int o = 0; o < numOsc; ++o) for (auto k : {"level","pan","fine","pw"}) morphIds.add(oid(o, k));
+    for (auto& id : morphIds) { pars.push_back(state.getParameter(id)); raws.push_back(state.getRawParameterValue(id)); }
+    rx = state.getRawParameterValue("morphx"); ry = state.getRawParameterValue("morphy"); rmx = state.getRawParameterValue("morphmix"); ron = state.getRawParameterValue("morphon");
   }
-  std::vector<float> capture() { std::vector<float> v; for (auto& id : morphIds) v.push_back(state.getParameter(id)->getValue()); return v; }
-  void ensureReady() { if (!morphReady) { for (auto& c : corner) c = capture(); morphReady = true; saveMorph(); } }
-  void setCorner(int c) { ensureReady(); corner[c] = capture(); saveMorph(); }
-  void randomiseCorners() {   // corner A is the current sound; B, C and D are variations of it
-    auto& r = juce::Random::getSystemRandom();
-    corner[0] = capture(); morphReady = true;
-    for (int c = 1; c < 4; ++c) {
-      corner[c] = corner[0];
-      for (int i = 0; i < morphIds.size(); ++i) {
-        const auto& id = morphIds[i]; float lo = 0, hi = 1;
-        if (id == "cut") lo = 0.3f; else if (id.endsWith("level") || id == "slev") lo = 0.2f; else if (id == "dmix" || id == "rmix") hi = 0.6f;
-        corner[c][i] = juce::jlimit(lo, hi, corner[0][i] + (r.nextFloat() - 0.5f) * 1.2f);
-      }
-    }
-    set("morphx", 0); set("morphy", 0); lastX = 0; lastY = 0; saveMorph();
-  }
-  void applyMorph(float x, float y) {
+  void updateEff() {
+    const bool on = ron->load() > 0.5f && morphReady; const float x = rx->load(), y = ry->load(), mix = rmx->load();
     for (int i = 0; i < morphIds.size(); ++i) {
-      const float top = corner[0][i] + (corner[1][i] - corner[0][i]) * x, bot = corner[2][i] + (corner[3][i] - corner[2][i]) * x;
-      state.getParameter(morphIds[i])->setValueNotifyingHost(top + (bot - top) * y);
+      const float nb = pars[i]->convertTo0to1(raws[i]->load()); float v = nb;
+      if (on) { const float top = corner[0][i] + (corner[1][i] - corner[0][i]) * x, bot = corner[2][i] + (corner[3][i] - corner[2][i]) * x; v = nb + (top + (bot - top) * y - nb) * mix; }
+      params.eff[i].store(pars[i]->convertFrom0to1(juce::jlimit(0.0f, 1.0f, v)));
     }
   }
-  void timerCallback() override {
-    const float x = val("morphx"), y = val("morphy");
-    if (morphReady && (std::abs(x - lastX) > 1e-3f || std::abs(y - lastY) > 1e-3f)) applyMorph(x, y);
-    lastX = x; lastY = y;
+  std::vector<float> capture() { std::vector<float> v; for (int i = 0; i < morphIds.size(); ++i) v.push_back(pars[i]->convertTo0to1(raws[i]->load())); return v; }
+  bool morphLocked() { return (bool) state.state.getProperty("morphlock", false); }
+  void ensureReady() { if (!morphReady) { auto b = capture(); for (auto& c : corner) for (int i = 0; i < (int) b.size(); ++i) c[i] = b[i]; morphReady = true; saveMorph(); } }
+  void turnOn() { state.getParameter("morphon")->setValueNotifyingHost(1.0f); }
+  // each region (A-D) rolls a random style; the master button gives all four regions different styles
+  void randomiseCorner(int c, int theme = -1) {
+    if (morphLocked()) return;
+    ensureReady(); auto& r = juce::Random::getSystemRandom(); const auto base = capture(); const auto& t = themes[theme < 0 ? r.nextInt(6) : theme];
+    for (int i = 0; i < (int) base.size(); ++i) corner[c][i] = base[i];
+    auto rr = [&r](const float* a) { return a[0] + r.nextFloat() * (a[1] - a[0]); };
+    auto put = [this, c](const char* id, float real) { const int i = morphIds.indexOf(id); corner[c][i] = juce::jlimit(0.0f, 1.0f, pars[i]->convertTo0to1(real)); };
+    put("cut", rr(t.cut)); put("res", rr(t.res)); put("fenv", rr(t.fenv)); put("aa", rr(t.aa)); put("ad", rr(t.ad)); put("as", rr(t.as)); put("ar", rr(t.ar));
+    put("fm", rr(t.fm)); put("wtpos", rr(t.wt)); put("udet", rr(t.det)); put("uspread", 0.4f + r.nextFloat() * 0.5f); put("rmix", rr(t.rv));
+    put("rsize", juce::jmin(1.0f, rr(t.rv) + 0.2f)); put("dmix", rr(t.dl)); put("dfb", rr(t.dl) * 1.5f); put("cmix", rr(t.ch)); put("pmix", rr(t.ph));
+    for (int o = 0; o < 9; ++o) for (auto k : {"fine","pan"}) { const int i = morphIds.indexOf(oid(o, k)); corner[c][i] = juce::jlimit(0.0f, 1.0f, base[i] + (r.nextFloat() - 0.5f) * 0.12f); }
+    saveMorph(); turnOn();
+  }
+  void randomiseAll() {
+    if (morphLocked()) return;
+    auto& r = juce::Random::getSystemRandom(); const int start = r.nextInt(6);
+    for (int c = 0; c < 4; ++c) randomiseCorner(c, (start + c) % 6);
+    set("morphx", 0.25f + r.nextFloat() * 0.5f); set("morphy", 0.25f + r.nextFloat() * 0.5f);
   }
   void saveMorph() {
-    for (int c = 0; c < 4; ++c) { juce::StringArray t; for (float v : corner[c]) t.add(juce::String(v, 4)); state.state.setProperty("mc" + juce::String(c), t.joinIntoString(","), nullptr); }
+    for (int c = 0; c < 4; ++c) { juce::StringArray t; for (int i = 0; i < morphIds.size(); ++i) t.add(juce::String(corner[c][i].load(), 4)); state.state.setProperty("mc" + juce::String(c), t.joinIntoString(","), nullptr); }
   }
   void loadMorph() {
     morphReady = false;
     for (int c = 0; c < 4; ++c) {
       juce::StringArray t; t.addTokens(state.state["mc" + juce::String(c)].toString(), ",", ""); t.removeEmptyStrings();
       if (t.size() != morphIds.size()) return;
-      corner[c].clear(); for (auto& x : t) corner[c].push_back(x.getFloatValue());
+      for (int i = 0; i < t.size(); ++i) corner[c][i] = t[i].getFloatValue();
     }
-    morphReady = true; lastX = val("morphx"); lastY = val("morphy");
+    morphReady = true;
   }
   juce::dsp::Chorus<float> chorus, flanger; juce::dsp::Phaser<float> phaser;
   juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>, juce::dsp::IIR::Coefficients<float>> eq[3];
   Processor() : AudioProcessor(BusesProperties().withOutput("Out", juce::AudioChannelSet::stereo(), true)),
                 state(*this, nullptr, "TRUEMAGIC", makeLayout()) {
-    params.attach(state); initMorph(); startTimerHz(30);
+    initMorph(); params.attach(state, morphIds);
     for (int i = 0; i < 16; ++i) synth.addVoice(new Voice(params));
     synth.addSound(new Sound());
     juce::PropertiesFile::Options o; o.applicationName = "TrueMagic"; o.filenameSuffix = ".settings"; o.osxLibrarySubFolder = "Application Support";
@@ -241,7 +257,10 @@ struct Processor : juce::AudioProcessor, juce::Timer {
     if (r.nextBool()) newTable();
     if (!files.isEmpty()) { index = r.nextInt(files.size()); load(files[index]); }
   }
-  float val(const char* id) { return state.getRawParameterValue(id)->load(); }
+  float val(const char* id) {
+    auto it = params.idx.find(juce::String(id)); if (it != params.idx.end()) return params.eff[it->second].load();
+    return state.getRawParameterValue(id)->load();
+  }
   void prepareToPlay(double sr, int bs) override {
     const juce::dsp::ProcessSpec spec { sr, (juce::uint32) juce::jmax(bs, 4096), 2 };
     chorus.prepare(spec); flanger.prepare(spec); phaser.prepare(spec); for (auto& e : eq) e.prepare(spec);
@@ -253,7 +272,7 @@ struct Processor : juce::AudioProcessor, juce::Timer {
   void releaseResources() override {}
   bool isBusesLayoutSupported(const BusesLayout& l) const override { return l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo(); }
   void processBlock(juce::AudioBuffer<float>& b, juce::MidiBuffer& m) override {
-    juce::ScopedNoDenormals nd; b.clear();
+    juce::ScopedNoDenormals nd; b.clear(); updateEff();
     keys.processNextMidiBuffer(m, 0, b.getNumSamples(), true);
     for (const auto meta : m) { const auto msg = meta.getMessage(); if (msg.isControllerOfType(1)) params.modw = msg.getControllerValue() / 127.0f; }
     const int wheel = pitchWheel.exchange(-1); if (wheel >= 0) m.addEvent(juce::MidiMessage::pitchWheel(1, wheel), 0);

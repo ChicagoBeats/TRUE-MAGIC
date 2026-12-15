@@ -24,7 +24,7 @@ inline const Spec globals[] {
   {"eqlo","EQ Low",-12,12,0,1}, {"eqmid","EQ Mid",-12,12,0,1}, {"eqhi","EQ High",-12,12,0,1}, {"eqfq","EQ Freq",200,6000,1000,0.4f},
   {"wtpos","Position",0,1,0,1}, {"wtscan","Scan",0,1,0,1}, {"wtenv","Morph",0,1,0,1}, {"wtlev","Level",0,1,1,1},
   {"uvoices","Voices",1,7,1,1}, {"udet","Detune",0,1,0.25f,1}, {"uspread","Spread",0,1,0.5f,1},
-  {"morphx","Morph X",0,1,0,1}, {"morphy","Morph Y",0,1,0,1},
+  {"morphx","Morph X",0,1,0.5f,1}, {"morphy","Morph Y",0,1,0.5f,1}, {"morphmix","Morph Mix",0,1,0.6f,1},
   {"fmfine","FM Tune",-12,12,0,1}, {"fmfb","FM Feedback",0,1,0,1} };
 // 8 frames, 5 band-limited copies (64 down to 4 harmonics), built from a seed
 struct Table : juce::ReferenceCountedObject { float d[5][8][2049]; };
@@ -46,6 +46,7 @@ inline APVTS::ParameterLayout makeLayout() {
   }
   l.add(std::make_unique<juce::AudioParameterChoice>(juce::ParameterID{"ftype", 1}, "Filter Type", filterTypes, 0));
   for (auto& s : globals) f(s.id, juce::String(s.id) + " " + s.name, s, s.def);
+  l.add(std::make_unique<juce::AudioParameterBool>(juce::ParameterID{"morphon", 1}, "XY Morph On", false));
   return l;
 }
 
@@ -54,8 +55,11 @@ struct Params {
   std::map<juce::String, std::atomic<float>*> g;
   std::atomic<float> *cut, *res, *drive, *fenv, *ktrk, *lrate, *lpitch, *lcut, *ftype, *amp[4], *flt[4], *x[6];
   Slot slot; TableSlot tslot; std::atomic<float>* wt[4]; std::atomic<float> *uv, *ud, *us, *fmt, *fmf, modw { 0 };
-  void attach(APVTS& a) {
-    auto p = [&a](const juce::String& id) { return a.getRawParameterValue(id); };
+  // Morphable controls are read through eff[], a blend of the knob value and the XY pad, so the knobs themselves never move
+  std::atomic<float> eff[128]; std::map<juce::String, int> idx;
+  void attach(APVTS& a, const juce::StringArray& ids = {}) {
+    for (int i = 0; i < ids.size(); ++i) { idx[ids[i]] = i; eff[i] = a.getRawParameterValue(ids[i])->load(); }
+    auto p = [this, &a](const juce::String& id) -> std::atomic<float>* { auto it = idx.find(id); return it != idx.end() ? &eff[it->second] : a.getRawParameterValue(id); };
     for (int i = 0; i < numOsc; ++i) {
       for (int k = 0; k < 7; ++k) osc[i][k] = p(oid(i, oscSpecs[k].id));
       osc[i][7] = p(oid(i, "on")); osc[i][8] = p(oid(i, "wave"));

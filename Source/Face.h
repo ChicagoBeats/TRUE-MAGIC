@@ -136,48 +136,59 @@ struct Lazy : juce::Component {
   std::vector<juce::MemoryBlock> past, future; std::function<void()> done;
 };
 
-// XY morph pad: sets four corner sounds, then blends between them (and can be automated in the host)
+// XY morph pad: corners A-D each roll a random style, RANDOMIZE PAD rolls all four. Right-click the pad to lock the corners.
 struct XYPad : juce::Component {
   XYPad(Processor& pr) : p(pr) {
     const char* n[] {"A","B","C","D"};
     for (int i = 0; i < 4; ++i) {
-      corners[i].setButtonText(n[i]); corners[i].setBounds(10 + i * 40, 160, 38, 26); addAndMakeVisible(corners[i]);
-      corners[i].onClick = [this, i] { p.setCorner(i); repaint(); };
+      corners[i].setButtonText(n[i]); corners[i].setBounds(10 + i * 40, 130, 38, 22); addAndMakeVisible(corners[i]);
+      corners[i].onClick = [this, i] { p.randomiseCorner(i); repaint(); };
     }
-    rnd.setBounds(10, 192, 160, 28); addAndMakeVisible(rnd); rnd.onClick = [this] { p.randomiseCorners(); repaint(); };
+    rnd.setBounds(10, 156, 160, 24); addAndMakeVisible(rnd); rnd.onClick = [this] { p.randomiseAll(); repaint(); };
+    mix.setSliderStyle(juce::Slider::LinearHorizontal); mix.setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0); mix.setBounds(46, 184, 124, 20); addAndMakeVisible(mix);
+    mixA.reset(new APVTS::SliderAttachment(p.state, "morphmix", mix));
+    power.setButtonText("XY POWER"); power.setBounds(10, 208, 160, 22); addAndMakeVisible(power);
+    powerA.reset(new APVTS::ButtonAttachment(p.state, "morphon", power));
   }
-  juce::Rectangle<int> pad() const { return { 10, 24, 160, 130 }; }
+  juce::Rectangle<int> pad() const { return { 10, 22, 160, 104 }; }
   void move(const juce::MouseEvent& e) {
-    p.ensureReady(); const auto r = pad();
-    auto put = [this](const char* id, float v) { auto* q = p.state.getParameter(id); q->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, v)); };
+    p.ensureReady(); p.turnOn(); const auto r = pad();
+    auto put = [this](const char* id, float v) { p.state.getParameter(id)->setValueNotifyingHost(juce::jlimit(0.0f, 1.0f, v)); };
     put("morphx", (e.x - r.getX()) / (float) r.getWidth()); put("morphy", (e.y - r.getY()) / (float) r.getHeight());
   }
-  void mouseDown(const juce::MouseEvent& e) override { if (pad().contains(e.getPosition())) { p.state.getParameter("morphx")->beginChangeGesture(); p.state.getParameter("morphy")->beginChangeGesture(); move(e); } }
-  void mouseDrag(const juce::MouseEvent& e) override { if (pad().expanded(40).contains(e.getMouseDownPosition())) move(e); }
-  void mouseUp(const juce::MouseEvent&) override { p.state.getParameter("morphx")->endChangeGesture(); p.state.getParameter("morphy")->endChangeGesture(); }
+  void mouseDown(const juce::MouseEvent& e) override {
+    if (e.mods.isPopupMenu()) { p.state.state.setProperty("morphlock", !p.morphLocked(), nullptr); repaint(); return; }
+    if (pad().contains(e.getPosition())) { dragging = true; p.state.getParameter("morphx")->beginChangeGesture(); p.state.getParameter("morphy")->beginChangeGesture(); move(e); }
+  }
+  void mouseDrag(const juce::MouseEvent& e) override { if (dragging) move(e); }
+  void mouseUp(const juce::MouseEvent&) override {
+    if (dragging) { p.state.getParameter("morphx")->endChangeGesture(); p.state.getParameter("morphy")->endChangeGesture(); dragging = false; }
+  }
   void paint(juce::Graphics& g) override {
     g.fillAll(juce::Colour(0xff0c0406)); g.setColour(juce::Colours::white); g.setFont(15.0f);
-    g.drawText("XY MORPH", 0, 3, getWidth(), 18, juce::Justification::centred);
+    g.drawText(p.morphLocked() ? "XY MORPH  (LOCKED)" : "XY MORPH", 0, 3, getWidth(), 18, juce::Justification::centred);
+    g.setFont(13.0f); g.drawText("MIX", 8, 184, 36, 20, juce::Justification::centredLeft);
     const juce::Colour c[] { juce::Colour(0xff8a2be2), juce::Colour(0xff10d070), juce::Colour(0xffff2f9f), juce::Colour(0xff20c8ff) };
-    const auto r = pad();
+    const auto r = pad(); const bool on = p.state.getRawParameterValue("morphon")->load() > 0.5f;
     for (int y = 0; y < r.getHeight(); y += 5) for (int x = 0; x < r.getWidth(); x += 5) {
       const float fx = x / (float) r.getWidth(), fy = y / (float) r.getHeight();
-      g.setColour(c[0].interpolatedWith(c[1], fx).interpolatedWith(c[2].interpolatedWith(c[3], fx), fy)); g.fillRect(r.getX() + x, r.getY() + y, 5, 5);
+      g.setColour(c[0].interpolatedWith(c[1], fx).interpolatedWith(c[2].interpolatedWith(c[3], fx), fy).withMultipliedBrightness(on ? 1.0f : 0.35f)); g.fillRect(r.getX() + x, r.getY() + y, 5, 5);
     }
     g.setColour(juce::Colours::white); g.setFont(13.0f);
     g.drawText("A", r.getX() + 3, r.getY() + 2, 14, 14, juce::Justification::left); g.drawText("B", r.getRight() - 17, r.getY() + 2, 14, 14, juce::Justification::right);
     g.drawText("C", r.getX() + 3, r.getBottom() - 16, 14, 14, juce::Justification::left); g.drawText("D", r.getRight() - 17, r.getBottom() - 16, 14, 14, juce::Justification::right);
-    const float dx = r.getX() + p.val("morphx") * r.getWidth(), dy = r.getY() + p.val("morphy") * r.getHeight();
+    const float dx = r.getX() + p.state.getRawParameterValue("morphx")->load() * r.getWidth(), dy = r.getY() + p.state.getRawParameterValue("morphy")->load() * r.getHeight();
     g.setColour(juce::Colours::white.withAlpha(0.85f)); g.fillEllipse(dx - 8, dy - 8, 16, 16); g.setColour(juce::Colours::black); g.drawEllipse(dx - 8, dy - 8, 16, 16, 1.5f);
-    g.setColour(juce::Colour(0xffff1f2d)); g.drawRect(r, 1);
+    g.setColour(p.morphLocked() ? juce::Colours::yellow : juce::Colour(0xffff1f2d)); g.drawRect(r, 1);
   }
-  Processor& p; juce::TextButton corners[4]; juce::TextButton rnd { "RANDOMIZE PAD" };
+  Processor& p; juce::TextButton corners[4]; juce::TextButton rnd { "RANDOMIZE PAD" }; juce::Slider mix; juce::ToggleButton power; bool dragging = false;
+  std::unique_ptr<APVTS::SliderAttachment> mixA; std::unique_ptr<APVTS::ButtonAttachment> powerA;
 };
 
 // The person's mockup as the faceplate, with real controls laid over it (image coordinates, 1774x887)
 struct Face : juce::Component {
   Face(Processor& pr, Skin& sk) : p(pr), skin(sk), kb(pr.keys, juce::MidiKeyboardComponent::horizontalKeyboard), lazy(pr), xy(pr) {
-    xy.setBounds(1580, 605, 180, 225); addAndMakeVisible(xy);
+    xy.setBounds(1580, 605, 180, 235); addAndMakeVisible(xy);
     lazy.setBounds(195, 605, 360, 200); lazy.done = [this] { repaint(); }; addAndMakeVisible(lazy);
     img = juce::ImageCache::getFromMemory(BinaryData::faceplate_png, BinaryData::faceplate_pngSize);
     const int ox[] {72,113,154,196,240,282,355,400,445};
