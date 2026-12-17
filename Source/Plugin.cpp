@@ -1,5 +1,6 @@
 #include "Engine.h"
 #include "Skin.h"
+#include "TrinityPresets.h"
 
 #include <BinaryData.h>
 // 16 categories x 20 seeded variations = 320 factory presets
@@ -30,13 +31,15 @@ inline const Recipe recipes[] {
   {"Hook Pluck",1,0,0,0.001f,0.3f,0,0.3f,3000,3.5f,0.1f,0,0,0.3f,0.25f}, {"Cine Strings",0,0,0,0.7f,1.2f,0.9f,1.5f,3500,0.6f,0,0.04f,0,0.7f,0.5f},
   {"Soft Piano",2,3,0,0.003f,1.8f,0.1f,0.6f,3200,1.5f,0.1f,0,0,0.2f,0.35f}, {"Dark Pad",0,2,-1,1.5f,2.5f,0.8f,3.5f,900,1.2f,0,0,0.4f,0.4f,0.7f},
   {"Lofi Keys",2,3,0,0.01f,1.2f,0.3f,0.6f,1400,0.7f,0.06f,0.07f,0,0.6f,0.3f}, {"Dream Scape",5,2,0,2,3,0.7f,4,1800,1.5f,0.15f,0.05f,0.7f,0.5f,0.8f} };
-constexpr int numCats = 42;
+constexpr int numCats = 62;
 // Lead, Pad, Key, Piano, Brass, Flute, Trumpet, Horn hold 2000 each; the others 20
 inline const int bigCats[] {0,2,4,5,8,26,30,31};
-constexpr int basePresets = 32 * 20, extra = 1980, emoStart = basePresets + 8 * extra, numPresets = emoStart + 5000;
-inline int recipeOf(int i) { return i < basePresets ? i / 20 : i < emoStart ? bigCats[(i - basePresets) / extra] : 32 + (i - emoStart) / 500; }
-inline int variantOf(int i) { return i < basePresets ? i % 20 : i < emoStart ? 20 + (i - basePresets) % extra : (i - emoStart) % 500; }
+constexpr int basePresets = 32 * 20, extra = 1980, emoStart = basePresets + 8 * extra, trinityStart = emoStart + 5000, numPresets = trinityStart + 500;
+inline int recipeOf(int i) { return i < basePresets ? i / 20 : i < emoStart ? bigCats[(i - basePresets) / extra] : i < trinityStart ? 32 + (i - emoStart) / 500 : 42 + (i - trinityStart) / 25; }
+inline int variantOf(int i) { return i < basePresets ? i % 20 : i < emoStart ? 20 + (i - basePresets) % extra : i < trinityStart ? (i - emoStart) % 500 : (i - trinityStart) % 25; }
+inline juce::String catName(int c) { return c < 42 ? juce::String(recipes[c].cat) : juce::String(triDept[c - 42]); }
 inline juce::String presetName(int i) {
+  if (i >= trinityStart) return triNames[i - trinityStart];
   if (i == 320) return "Default Wide Lead";
   static const char* w[] {"Crimson","Chrome","Velvet","Solar","Lunar","Neon","Magic","Royal","Ember","Frost",
                           "Cosmic","Shadow","Golden","Electric","Crystal","Storm","Dream","Titan","Ruby","Phantom"};
@@ -61,8 +64,25 @@ inline const Theme themes[] {
   {"Lush Pluck",{2000,10000},{0.6f,2},{2,4},{0.001f,0.01f},{0.4f,1.2f},{0,0.2f},{0.4f,1.5f},{0.2f,0.6f},{0,1},{0.1f,0.4f},{0.3f,0.6f},{0.15f,0.4f},{0.3f,0.7f},{0,0.25f}} };
 
 struct Processor : juce::AudioProcessor {
+  void applyTrinity(int n) {
+    for (auto* q : getParameters()) if (auto* x = dynamic_cast<juce::RangedAudioParameter*>(q))
+      if (x->paramID != "master") x->setValueNotifyingHost(x->getDefaultValue());
+    const float* d = triData[n]; static const int wave[] { 3, 0, 1, 2, 4, 3 };   // sine saw square triangle noise organ -> ours
+    const float lv = d[31] / 0.7f;
+    for (int o = 0; o < 2; ++o) {
+      const float total = d[6] + (o == 1 ? d[4] : 0.0f); const int oct = (int) std::round(total / 12.0f);
+      set(oid(o,"on"), 1); set(oid(o,"wave"), (float) wave[(int) d[o]]); set(oid(o,"oct"), (float) oct); set(oid(o,"semi"), total - 12 * oct);
+      set(oid(o,"fine"), d[7] + (o == 1 ? d[5] : 0.0f)); set(oid(o,"pan"), d[8]); set(oid(o,"level"), juce::jlimit(0.0f, 1.0f, d[2 + o] * lv));
+    }
+    set("ftype", d[9]); set("cut", d[10]); set("res", d[11]); set("fenv", juce::jmax(0.0f, d[12]) * 4.0f);
+    const char* id[] {"fa","fd","fs","fr","aa","ad","as","ar"}; for (int k = 0; k < 8; ++k) set(id[k], d[13 + k]);
+    set("lpitch", d[21] * 1.5f); set("lrate", d[22]); set("cmix", d[23]); set("dmix", d[24]); set("dtime", d[25]); set("dfb", d[26]);
+    set("rmix", d[27]); set("rsize", d[28]); set("eqlo", d[29]); set("eqhi", d[30]); set("slev", 0);
+    state.state.setProperty("preset", preset, nullptr);
+  }
   void applyPreset(int i) {
     preset = juce::jlimit(0, numPresets - 1, i);
+    if (preset >= trinityStart) { applyTrinity(preset - trinityStart); return; }
     const auto& k = recipes[recipeOf(preset)]; juce::Random r(preset * 7919 + 17);
     auto v = [&r](float a, float b) { return a + r.nextFloat() * (b - a); };
     for (auto* q : getParameters()) if (auto* x = dynamic_cast<juce::RangedAudioParameter*>(q))

@@ -1,7 +1,8 @@
 #pragma once
 
-inline int rowsIn(int c) { if (c >= 32) return 500; for (int b : bigCats) if (b == c) return 20 + extra; return 20; }
+inline int rowsIn(int c) { if (c >= 42) return 25; if (c >= 32) return 500; for (int b : bigCats) if (b == c) return 20 + extra; return 20; }
 inline int idOf(int c, int row) {
+  if (c >= 42) return trinityStart + (c - 42) * 25 + row;
   if (c >= 32) return emoStart + (c - 32) * 500 + row;
   if (row < 20) return c * 20 + row;
   for (int b = 0; b < 8; ++b) if (bigCats[b] == c) return basePresets + b * extra + row - 20;
@@ -41,7 +42,7 @@ struct Browser : juce::Component, juce::Timer {
       if (edge && lastEdge == d && ready()) { go(d); lastEdge = 0; } else lastEdge = edge ? d : 0;
     };
     list.addMouseListener(&listWheel, true);
-    cm.count = [] { return numCats; }; cm.text = [](int r) { return juce::String(recipes[r].cat); };
+    cm.count = [] { return numCats; }; cm.text = [](int r) { return catName(r); };
     cm.chosen = [this](int c) { if (c != cat) { cat = c; list.deselectAllRows(); list.updateContent(); list.scrollToEnsureRowIsOnscreen(0); list.repaint(); } };
     pm.count = [this] { return rowsIn(cat); }; pm.text = [this](int r) { return presetName(idOf(cat, r)); };
     pm.chosen = [this](int r) { touch(); if (onPick) onPick(idOf(cat, r)); };
@@ -281,7 +282,7 @@ struct Face : juce::Component {
     g.drawImageAt(img, 0, 0);
     g.setColour(juce::Colour(0xff0c0406)); g.fillRect(722, 374, 334, 28);
     g.setColour(juce::Colours::white); g.setFont(16.0f);
-    g.drawText(p.preset < 0 ? juce::String("Factory") : juce::String(recipes[recipeOf(p.preset)].cat), 722, 374, 334, 28, juce::Justification::centred);
+    g.drawText(p.preset < 0 ? juce::String("Factory") : catName(recipeOf(p.preset)), 722, 374, 334, 28, juce::Justification::centred);
     // sections with no engine behind them yet are dimmed and labelled
     for (auto r : { juce::Rectangle<int>{758,492,0,0}, {965,450,62,110} }) {
       if (r.isEmpty()) continue;
